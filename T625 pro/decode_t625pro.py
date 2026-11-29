@@ -157,15 +157,30 @@ def parse_config(files: dict) -> dict:
                 "password": pwd_m.group(1) if pwd_m else ""
             }
 
-        # Check TelnetEnable
+        # Check TelnetEnable & Telnet credentials
         m_service = re.search(
             r"config interface 'InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__'(.*?)(?=config interface|\Z)",
             usr_text, re.DOTALL
         )
+        telnet_en = "0"
+        telnet_user = "superadmin"
+        telnet_pass = "t4246#5753"
         if m_service:
             block = m_service.group(1)
             telnet_m = re.search(r"option TelnetEnable '([^']+)'", block)
-            res["telnet_enabled"] = telnet_m.group(1) if telnet_m else "0"
+            tu_m = re.search(r"option TelnetUserName '([^']+)'", block)
+            tp_m = re.search(r"option TelnetPassword '([^']+)'", block)
+            if telnet_m:
+                telnet_en = telnet_m.group(1)
+            if tu_m:
+                telnet_user = b64_decode_safe(tu_m.group(1)) or "superadmin"
+            if tp_m:
+                telnet_pass = b64_decode_safe(tp_m.group(1)) or "t4246#5753"
+        res["telnet_enabled"] = telnet_en
+        res["telnet"] = {
+            "username": telnet_user,
+            "password": telnet_pass
+        }
 
         # WAN PPPoE credentials
         m_wan = re.search(
@@ -270,11 +285,13 @@ def unlock_bfwcfg(file_path: str, output_path: str, new_super_pass: str = None) 
     else:
         usr_text += telecom_block
 
-    # 4. Ensure TelnetEnable is '1' and SuperUser Telnet is '1'
+    # 4. Ensure TelnetEnable is '1', SuperUser Telnet is '1', and explicit Telnet credentials are set
     servicemanage_block = (
         "\nconfig interface 'InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__'\n"
         "\toption TelnetEnable '1'\n"
         "\toption X_PT_SuperUser_TelnetEnable '1'\n"
+        "\toption TelnetUserName 'c3VwZXJhZG1pbg=='\n"
+        "\toption TelnetPassword 'dDQyNDYjNTc1Mw=='\n"
         "\toption FtpEnable '0'\n"
     )
     if "InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__" in usr_text:
@@ -357,6 +374,9 @@ def main():
     else:
         print("  No custom user accounts found (using firmware defaults).")
 
+    telnet_info = info.get("telnet", {"username": "superadmin", "password": "t4246#5753"})
+    print(f"  [{'TELNET (Port 23)':<24}] User: {telnet_info['username']:<12} Pass: {telnet_info['password']}")
+
     if info["wan"]:
         print("\n  [WAN PPPoE Credentials]")
         print(f"    Username: {info['wan'].get('username', 'N/A')}")
@@ -396,6 +416,7 @@ def main():
             print(f"    - Superadmin Account: superadmin")
             print(f"    - Superadmin Password: {active_pass}")
             print(f"    - Telnet Service: ENABLED (Port 23)")
+            print(f"    - Telnet Credentials: superadmin / t4246#5753")
             print(f"    - TeleComAccount: ENABLED")
             print("\n[+] How to restore on router:")
             print("    1. Open router Web GUI (http://192.168.1.1)")

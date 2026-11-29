@@ -132,6 +132,8 @@ try {
     # 7. Parse usrconfig_conf
     $superadminPass = ""
     $adminPass = ""
+    $telnetUser = "superadmin"
+    $telnetPass = "t4246#5753"
     $wanUser = ""
     $wanPass = ""
 
@@ -159,6 +161,29 @@ try {
                     if ($pad -gt 0) { $b64 += "=" * $pad }
                     $adminPass = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
                 } catch { $adminPass = $b64 }
+            }
+        }
+
+        # Telnet credentials (ServiceManage)
+        if ($usrText -match "config interface 'InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__'((?:(?!config interface)[\s\S])*)") {
+            $svcBlk = $matches[1]
+            if ($svcBlk -match "option TelnetUserName '([^']+)'") {
+                $b64 = $matches[1]
+                try {
+                    $pad = (4 - ($b64.Length % 4)) % 4
+                    if ($pad -gt 0) { $b64 += "=" * $pad }
+                    $dec = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+                    if ($dec) { $telnetUser = $dec }
+                } catch {}
+            }
+            if ($svcBlk -match "option TelnetPassword '([^']+)'") {
+                $b64 = $matches[1]
+                try {
+                    $pad = (4 - ($b64.Length % 4)) % 4
+                    if ($pad -gt 0) { $b64 += "=" * $pad }
+                    $dec = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+                    if ($dec) { $telnetPass = $dec }
+                } catch {}
             }
         }
 
@@ -197,6 +222,8 @@ try {
     } else {
         Write-Host ("  [{0,-24}] User: {1,-12} Pass: {2}" -f "USER (UserList 2)", "admin", "(Printed on router bottom sticker - Factory Default)") -ForegroundColor Cyan
     }
+
+    Write-Host ("  [{0,-24}] User: {1,-12} Pass: {2}" -f "TELNET (Port 23)", $telnetUser, $telnetPass) -ForegroundColor White
 
     if ($wanUser) {
         Write-Host "`n  [WAN PPPoE Credentials]" -ForegroundColor Magenta
@@ -256,8 +283,8 @@ try {
         $newUsrText += $telecomBlock
     }
 
-    # Ensure TelnetEnable is '1' and SuperUser Telnet is '1'
-    $telnetBlock = "`nconfig interface 'InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__'`n`toption TelnetEnable '1'`n`toption X_PT_SuperUser_TelnetEnable '1'`n`toption FtpEnable '0'`n"
+    # Ensure TelnetEnable is '1', SuperUser Telnet is '1', and explicit Telnet credentials are set
+    $telnetBlock = "`nconfig interface 'InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__'`n`toption TelnetEnable '1'`n`toption X_PT_SuperUser_TelnetEnable '1'`n`toption TelnetUserName 'c3VwZXJhZG1pbg=='`n`toption TelnetPassword 'dDQyNDYjNTc1Mw=='`n`toption FtpEnable '0'`n"
     if ($newUsrText -match "config interface 'InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__'") {
         $newUsrText = [regex]::Replace($newUsrText, "config interface 'InternetGatewayDevice__DeviceInfo__X_CT111COM_ServiceManage__'(?:(?!config interface)[\s\S])*", $telnetBlock.Trim() + "`n`n")
     } else {
@@ -363,6 +390,7 @@ try {
     Write-Host "    - Superadmin Account: superadmin" -ForegroundColor Green
     Write-Host "    - Superadmin Password: $activePass" -ForegroundColor Green
     Write-Host "    - Telnet Service: ENABLED (Port 23)" -ForegroundColor Green
+    Write-Host "    - Telnet Credentials: superadmin / t4246#5753" -ForegroundColor Green
     Write-Host "    - TeleComAccount: ENABLED" -ForegroundColor Green
 
     Write-Host "`n[+] How to restore on router:" -ForegroundColor Yellow
