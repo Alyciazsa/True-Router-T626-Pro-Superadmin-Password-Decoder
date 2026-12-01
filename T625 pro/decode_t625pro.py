@@ -304,6 +304,19 @@ def unlock_bfwcfg(file_path: str, output_path: str, new_super_pass: str = None) 
     else:
         usr_text += servicemanage_block
 
+    # 5. Ensure LAN Firewall ACL Telnet is enabled (ACLService.1.TELNET = 1)
+    acl_iface = "InternetGatewayDevice__X_TRUE111COM_Security__ACLService__1__"
+    acl_match = re.search(rf"(config interface '{acl_iface}'\s*)(.*?)(?=config interface|\Z)", usr_text, re.DOTALL)
+    if acl_match:
+        acl_body = acl_match.group(2)
+        if re.search(r"option TELNET '[^']*'", acl_body):
+            acl_body = re.sub(r"option TELNET '[^']*'", "option TELNET '1'", acl_body)
+        else:
+            acl_body = acl_body.rstrip() + "\n\toption TELNET '1'\n\n"
+        usr_text = usr_text[:acl_match.start(2)] + acl_body + usr_text[acl_match.end(2):]
+    else:
+        usr_text += f"\nconfig interface '{acl_iface}'\n\toption TELNET '1'\n"
+
     # Update usrconfig_conf in memory
     files["usrconfig_conf"] = usr_text.encode("utf-8")
 

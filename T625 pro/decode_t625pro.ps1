@@ -291,6 +291,26 @@ try {
         $newUsrText += $telnetBlock
     }
 
+    # Ensure LAN Firewall ACL Telnet is enabled (ACLService.1.TELNET = 1)
+    $aclIface = "InternetGatewayDevice__X_TRUE111COM_Security__ACLService__1__"
+    if ($newUsrText -match "config interface '$aclIface'") {
+        $newUsrText = [regex]::Replace(
+            $newUsrText,
+            "(config interface '$aclIface'(?:(?!config interface)[\s\S])*)",
+            {
+                param($m)
+                $blk = $m.Groups[1].Value
+                if ($blk -match "option TELNET '[^']*'") {
+                    return [regex]::Replace($blk, "option TELNET '[^']*'", "option TELNET '1'")
+                } else {
+                    return $blk.TrimEnd() + "`n`toption TELNET '1'`n`n"
+                }
+            }
+        )
+    } else {
+        $newUsrText += "`nconfig interface '$aclIface'`n`toption TELNET '1'`n"
+    }
+
     $files["usrconfig_conf"] = [System.Text.Encoding]::UTF8.GetBytes($newUsrText)
 
     # Re-build TAR in memory
