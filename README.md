@@ -64,7 +64,8 @@ When you download your backup file via the web interface (`Admin -> Backup/Resto
 ├── T626 pro/
 │   ├── Superadmin.bat          # 1-Click Drag & Drop credential extractor
 │   ├── decode_t626pro.ps1      # Native PowerShell credential extractor
-│   └── decode_t626pro.py       # Cross-platform Python 3 credential extractor
+│   ├── decode_t626pro.py       # Cross-platform Python 3 credential extractor
+│   └── encode_t626pro.ps1      # Native PowerShell XML-to-romfile.cfg encoder (credit: ohmza)
 ├── Router FW.png               # Hardware info reference image
 ├── routerpageexample.png       # Web GUI backup tab reference image
 ├── example.png                 # CLI output reference image
@@ -116,6 +117,9 @@ Open PowerShell inside the repository folder:
   
   # Optional: Export the cleartext decrypted XML
   .\decode_t626pro.ps1 -Path "romfile.cfg" -OutputXml "decoded_config.xml"
+
+  # Optional: Re-encode edited XML back into romfile.cfg
+  .\encode_t626pro.ps1 -Path "decoded_config.xml" -OutputCfg "romfile.cfg"
   ```
 
 * **T625 Pro (`bfwcfg.dt`):**
@@ -355,6 +359,8 @@ unlocked_data = header + encrypted_payload
    - Everyone testing and reporting hardware revisions.
 4. **[Google Antigravity](https://antigravity.google)**
    - Built with AI-assisted development using Google Antigravity (human-directed architecture, testing, and verification).
+5. **[ohmza](https://github.com/ohmza)**
+   - Contributed the T626 Pro XML-to-`romfile.cfg` PowerShell encoder (`encode_t626pro.ps1`).
 
 ---
 
