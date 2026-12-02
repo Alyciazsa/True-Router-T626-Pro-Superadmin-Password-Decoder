@@ -55,6 +55,67 @@ def cors_headers(origin: str = "*") -> str:
     )
 
 
+def detect_all_gateways() -> list[dict[str, str]]:
+    """Scan all Windows network adapters via ipconfig /all and route print for IPv4 gateways."""
+    found: dict[str, dict[str, str]] = {}
+    try:
+        out = subprocess.check_output(
+            ["ipconfig", "/all"],
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+            text=True,
+            errors="replace",
+        )
+        cur_adapter = "Adapter"
+        in_gw_block = False
+        for line in out.splitlines():
+            hdr_m = re.match(r"^\S.*adapter\s+(.+):\s*$", line, re.I)
+            if hdr_m:
+                cur_adapter = hdr_m.group(1).strip()
+                in_gw_block = False
+                continue
+            if re.search(r"Default Gateway", line, re.I):
+                in_gw_block = True
+                ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", line)
+                if ip_m and ip_m.group(1) != "0.0.0.0":
+                    ip = ip_m.group(1)
+                    if ip not in found:
+                        found[ip] = {"ip": ip, "adapter": cur_adapter, "label": f"{ip} ({cur_adapter})"}
+                continue
+            if in_gw_block:
+                if line.startswith(("   ", "\t")) and ":" not in line:
+                    ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", line)
+                    if ip_m and ip_m.group(1) != "0.0.0.0":
+                        ip = ip_m.group(1)
+                        if ip not in found:
+                            found[ip] = {"ip": ip, "adapter": cur_adapter, "label": f"{ip} ({cur_adapter})"}
+                else:
+                    in_gw_block = False
+    except Exception:
+        pass
+
+    try:
+        rout = subprocess.check_output(
+            ["route", "print", "0.0.0.0"],
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            text=True,
+            errors="replace",
+        )
+        for line in rout.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[0] == "0.0.0.0" and parts[1] == "0.0.0.0":
+                gw = parts[2]
+                if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) and gw != "0.0.0.0" and gw not in found:
+                    found[gw] = {"ip": gw, "adapter": "Route", "label": f"{gw} (Route)"}
+    except Exception:
+        pass
+
+    if "192.168.1.1" not in found:
+        found["192.168.1.1"] = {"ip": "192.168.1.1", "adapter": "Default", "label": "192.168.1.1 (Default)"}
+    return list(found.values())
+
+
 def detect_default_gateway() -> str:
     """Detect the primary Windows default gateway IPv4 address."""
     try:
@@ -912,8 +973,11 @@ async def handle_client(
             return
 
         if path == "/api/gateway":
-            gw = await asyncio.to_thread(detect_default_gateway)
-            payload = json.dumps({"gateway": gw}).encode("utf-8")
+            gw, gws = await asyncio.gather(
+                asyncio.to_thread(detect_default_gateway),
+                asyncio.to_thread(detect_all_gateways),
+            )
+            payload = json.dumps({"gateway": gw, "gateways": gws}).encode("utf-8")
             await send_http_response(writer, "200 OK", "application/json", payload, origin)
             return
 
