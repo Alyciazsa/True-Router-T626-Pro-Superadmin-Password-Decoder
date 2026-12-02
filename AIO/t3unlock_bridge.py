@@ -383,7 +383,7 @@ async def backup_config_via_telnet(
                 continue
 
             # Detect T626 vs T625
-            writer.write(b"[ -f /var/romfile.cfg ] && echo __T626__ || ( [ -f /ptconf/usrconfig_conf ] && echo __T625__ || echo __NONE__ )\r\n")
+            writer.write(b"[ -f /var/romfile.cfg ] && echo __T626\"\"__ || ( [ -f /ptconf/usrconfig_conf ] && echo __T625\"\"__ || echo __NONE\"\"__ )\r\n")
             await writer.drain()
             probe_out = await _telnet_read_until_marker(reader, writer, "__", timeout=3.0)
             # Wait briefly for full marker token
@@ -393,7 +393,7 @@ async def backup_config_via_telnet(
                 probe_out += await _telnet_read_until_marker(reader, writer, "__", timeout=0.5)
 
             if "__T626__" in probe_out:
-                writer.write(b"tcapi save >/dev/null 2>&1; echo __T3_START__; cat /var/romfile.cfg; echo __T3_END__\r\n")
+                writer.write(b"tcapi save >/dev/null 2>&1; echo __T3_START\"\"__; cat /var/romfile.cfg; echo __T3_END\"\"__\r\n")
                 await writer.drain()
                 raw_dump = await _telnet_read_until_marker(reader, writer, "__T3_END__", timeout=25.0)
                 try:
@@ -426,7 +426,7 @@ async def backup_config_via_telnet(
                 tar_buf = io.BytesIO()
                 with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
                     for nm in names:
-                        writer.write(f"echo __F_START_{nm}__; cat /ptconf/{nm} 2>/dev/null; echo __F_END_{nm}__\r\n".encode("utf-8"))
+                        writer.write(f"echo __F_START_{nm}\"\"__; cat /ptconf/{nm} 2>/dev/null; echo __F_END_{nm}\"\"__\r\n".encode("utf-8"))
                         await writer.drain()
                         fdump = await _telnet_read_until_marker(reader, writer, f"__F_END_{nm}__", timeout=8.0)
                         s_mk = f"__F_START_{nm}__"
