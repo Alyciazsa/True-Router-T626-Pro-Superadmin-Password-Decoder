@@ -15,7 +15,10 @@ Provides:
 import argparse
 import asyncio
 import base64
+import gzip
 import hashlib
+import io
+import tarfile
 import http.cookiejar
 import json
 import os
@@ -276,6 +279,192 @@ async def probe_telnet_login(host: str, port: int, username: str, password: str)
             await writer.wait_closed()
         except Exception:
             pass
+
+
+async def _telnet_read_until_marker(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    marker: str,
+    timeout: float = 25.0,
+) -> str:
+    buf = ""
+    deadline = asyncio.get_event_loop().time() + timeout
+    while asyncio.get_event_loop().time() < deadline:
+        rem = max(0.1, deadline - asyncio.get_event_loop().time())
+        try:
+            chunk = await asyncio.wait_for(reader.read(8192), timeout=min(1.5, rem))
+        except asyncio.TimeoutError:
+            if marker in buf:
+                break
+            continue
+        if not chunk:
+            break
+        txt_c, rep = parse_telnet_iac(chunk)
+        if rep:
+            writer.write(rep)
+            await writer.drain()
+        if txt_c:
+            buf += txt_c
+            if marker in buf:
+                break
+    return buf
+
+
+async def backup_config_via_telnet(
+    host: str,
+    port: int,
+    username: str = "",
+    password: str = "",
+) -> dict:
+    """
+    Connect to router via Telnet (trying supplied creds + default fallbacks),
+    dump /var/romfile.cfg (T626) or /ptconf/* (T625), and return payload for browser download+load.
+    """
+    creds: list[tuple[str, str]] = []
+    if username and password:
+        creds.append((username, password))
+    for u, p_str in (("superadmin", "t4246#5753"), ("admin", "$O(Li0_o)$!%^")):
+        if (u, p_str) not in creds:
+            creds.append((u, p_str))
+
+    last_err = "Telnet unreachable"
+    for u, p_str in creds:
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=2.0)
+        except Exception as e:
+            return {"ok": False, "detail": f"Telnet port {port} unreachable ({type(e).__name__})"}
+
+        try:
+            buf = ""
+            sent_user = False
+            sent_pass = False
+            authed = False
+            deadline = asyncio.get_event_loop().time() + 4.5
+            while asyncio.get_event_loop().time() < deadline:
+                rem = max(0.1, deadline - asyncio.get_event_loop().time())
+                try:
+                    chunk = await asyncio.wait_for(reader.read(4096), timeout=min(0.8, rem))
+                except asyncio.TimeoutError:
+                    if not sent_user and not buf:
+                        writer.write(b"\r\n")
+                        await writer.drain()
+                        continue
+                    break
+                if not chunk:
+                    break
+                txt_c, rep = parse_telnet_iac(chunk)
+                if rep:
+                    writer.write(rep)
+                    await writer.drain()
+                if txt_c:
+                    buf += txt_c
+                low = buf.lower()
+                if not sent_user and re.search(r"(login|username|user)\s*:\s*$", low):
+                    writer.write((u + "\r\n").encode("utf-8"))
+                    await writer.drain()
+                    sent_user = True
+                    buf = ""
+                    continue
+                if sent_user and not sent_pass and re.search(r"password\s*:\s*$", low):
+                    writer.write((p_str + "\r\n").encode("utf-8"))
+                    await writer.drain()
+                    sent_pass = True
+                    buf = ""
+                    continue
+                if sent_pass:
+                    if any(err in low for err in ("incorrect", "failed", "refused", "denied", "invalid", "bad password")):
+                        last_err = "Telnet credentials rejected"
+                        break
+                    if re.search(r"([#$>~]\s*$|busybox|openwrt|welcome)", low):
+                        authed = True
+                        break
+
+            if not authed:
+                continue
+
+            # Detect T626 vs T625
+            writer.write(b"[ -f /var/romfile.cfg ] && echo __T626__ || ( [ -f /ptconf/usrconfig_conf ] && echo __T625__ || echo __NONE__ )\r\n")
+            await writer.drain()
+            probe_out = await _telnet_read_until_marker(reader, writer, "__", timeout=3.0)
+            # Wait briefly for full marker token
+            for _ in range(5):
+                if any(m in probe_out for m in ("__T626__", "__T625__", "__NONE__")):
+                    break
+                probe_out += await _telnet_read_until_marker(reader, writer, "__", timeout=0.5)
+
+            if "__T626__" in probe_out:
+                writer.write(b"tcapi save >/dev/null 2>&1; echo __T3_START__; cat /var/romfile.cfg; echo __T3_END__\r\n")
+                await writer.drain()
+                raw_dump = await _telnet_read_until_marker(reader, writer, "__T3_END__", timeout=25.0)
+                try:
+                    writer.write(b"exit\r\n")
+                    await writer.drain()
+                except Exception:
+                    pass
+
+                if "__T3_START__" not in raw_dump or "__T3_END__" not in raw_dump:
+                    return {"ok": False, "detail": "Timed out reading /var/romfile.cfg over Telnet"}
+
+                section = raw_dump.split("__T3_START__", 1)[1].rsplit("__T3_END__", 1)[0]
+                section = section.replace("\r\n", "\n").replace("\r", "\n")
+                m_xml = re.search(r"<ROMFILE>[\s\S]*?</ROMFILE>", section)
+                if not m_xml:
+                    return {"ok": False, "detail": "Could not locate <ROMFILE>...</ROMFILE> in Telnet dump"}
+                xml_str = m_xml.group(0) + "\n"
+                return {
+                    "ok": True,
+                    "model": "t626",
+                    "filename": "romfile_telnet_backup.cfg",
+                    "format": "t626_xml",
+                    "xml": xml_str,
+                    "user_used": u,
+                    "detail": f"Backed up /var/romfile.cfg ({len(xml_str)} bytes)",
+                }
+
+            if "__T625__" in probe_out:
+                names = ["usrconfig_conf", "attrconfig_conf", "sysinfo_conf", "tr069_control_conf", "voice_digitmap_conf"]
+                tar_buf = io.BytesIO()
+                with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+                    for nm in names:
+                        writer.write(f"echo __F_START_{nm}__; cat /ptconf/{nm} 2>/dev/null; echo __F_END_{nm}__\r\n".encode("utf-8"))
+                        await writer.drain()
+                        fdump = await _telnet_read_until_marker(reader, writer, f"__F_END_{nm}__", timeout=8.0)
+                        s_mk = f"__F_START_{nm}__"
+                        e_mk = f"__F_END_{nm}__"
+                        if s_mk in fdump and e_mk in fdump:
+                            content = fdump.split(s_mk, 1)[1].rsplit(e_mk, 1)[0].lstrip("\r\n").replace("\r\n", "\n")
+                            data_b = content.encode("utf-8")
+                            ti = tarfile.TarInfo(name=nm)
+                            ti.size = len(data_b)
+                            tf.addfile(ti, io.BytesIO(data_b))
+                try:
+                    writer.write(b"exit\r\n")
+                    await writer.drain()
+                except Exception:
+                    pass
+                tgz = tar_buf.getvalue()
+                md5_bytes = hashlib.md5(tgz).hexdigest().encode("ascii")
+                raw_dt = md5_bytes + tgz
+                xored = bytes(b ^ 0x68 for b in raw_dt)
+                return {
+                    "ok": True,
+                    "model": "t625",
+                    "filename": "bfwcfg_telnet_backup.dt",
+                    "format": "raw_b64",
+                    "data_b64": base64.b64encode(xored).decode("ascii"),
+                    "user_used": u,
+                    "detail": f"Backed up /ptconf/* ({len(xored)} bytes)",
+                }
+
+            return {"ok": False, "detail": "No /var/romfile.cfg or /ptconf/usrconfig_conf found on router"}
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    return {"ok": False, "detail": last_err}
 
 
 async def exec_telnet_commands(
@@ -1272,6 +1461,23 @@ async def handle_client(
             res = await asyncio.to_thread(
                 restore_config_via_webui_sync, host, scheme, web_user, web_pass, filename, cfg_bytes
             )
+            payload = json.dumps(res).encode("utf-8")
+            await send_http_response(writer, "200 OK", "application/json", payload, origin)
+            return
+
+        if path == "/api/telnet-backup" and method == "POST":
+            try:
+                req_data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+            except Exception:
+                req_data = {}
+            host = str(req_data.get("host") or detect_default_gateway()).strip()
+            try:
+                port = int(req_data.get("port") or 23)
+            except (ValueError, TypeError):
+                port = 23
+            user = str(req_data.get("user") or "")
+            passwd = str(req_data.get("pass") or "")
+            res = await backup_config_via_telnet(host, port, user, passwd)
             payload = json.dumps(res).encode("utf-8")
             await send_http_response(writer, "200 OK", "application/json", payload, origin)
             return
