@@ -1362,12 +1362,22 @@ async def handle_client(
                 port = 23
             user = query.get("user", ["superadmin"])[0]
             passwd = query.get("pass", ["t4246#5753"])[0]
+            auto_ports = query.get("auto_ports", ["0"])[0] == "1"
 
             web80, web443, (telnet_open, default_login_ok, detail) = await asyncio.gather(
                 check_tcp_open(host, 80, timeout=1.0),
                 check_tcp_open(host, 443, timeout=1.0),
                 probe_telnet_login(host, port, user, passwd),
             )
+            if not telnet_open and auto_ports:
+                alt_port = 22666 if port == 23 else 23
+                alt_open, alt_login_ok, alt_detail = await probe_telnet_login(host, alt_port, user, passwd)
+                if alt_open:
+                    if not alt_login_ok and alt_port == 22666:
+                        _, alt_login_ok2, alt_detail2 = await probe_telnet_login(host, alt_port, "admin", "$O(Li0_o)$!%^")
+                        if alt_login_ok2:
+                            alt_login_ok, alt_detail = alt_login_ok2, alt_detail2
+                    port, telnet_open, default_login_ok, detail = alt_port, True, alt_login_ok, alt_detail
             web_open = bool(web80 or web443)
             web_scheme = "https" if web443 else "http"
             payload = json.dumps(
