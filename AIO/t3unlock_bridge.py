@@ -880,6 +880,189 @@ def restore_config_via_webui_sync(
                 pass
 
 
+PROXY_STATE: dict = {
+    "active": False,
+    "host": "",
+    "scheme": "https",
+    "cookie": "",
+    "web_user": "",
+    "web_pass": "",
+    "sid": "",
+}
+
+
+def start_router_session_sync(
+    host: str,
+    scheme: str,
+    web_user: str,
+    web_pass: str,
+    model: str = "T626",
+) -> dict:
+    """Authenticate to router Web UI and store session cookies for local reverse proxy."""
+    base = f"{scheme}://{host}"
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl_bin:
+        return {"ok": False, "detail": "curl.exe not found"}
+
+    tmp_hdr = tempfile.NamedTemporaryFile(prefix="t3u_phdr_", suffix=".txt", delete=False)
+    hdr_path = tmp_hdr.name
+    tmp_hdr.close()
+
+    raw_cookie_base = f"UID={web_user}; PSW={web_pass}"
+    try:
+        form = urllib.parse.urlencode(
+            {
+                "Logoff": "0",
+                "hLoginTimes": "1",
+                "hLoginTimes_Zero": "0",
+                "value_one": "1",
+                "Password1": web_pass,
+                "Password2": web_pass,
+                "logintype": "usr",
+                "LanIP": host,
+                "AccessIP": host,
+                "Username": web_user,
+                "Password": web_pass,
+            }
+        )
+        cmd = [
+            curl_bin, "-sS", "-k", "-L", "--max-time", "6",
+            "-D", hdr_path,
+            "-H", "User-Agent: Mozilla/5.0",
+            "-H", f"Referer: {base}/",
+            "-H", "Content-Type: application/x-www-form-urlencoded",
+            "-H", f"Cookie: {raw_cookie_base}; LoginTimes=1",
+            "--data-raw", form,
+            "-w", "\n__HTTP_CODE__:%{http_code}",
+            f"{base}/?skyLogin",
+        ]
+        res = subprocess.run(cmd, capture_output=True, timeout=8.0)
+        out = res.stdout.decode("utf-8", errors="replace")
+        hdr_txt = ""
+        try:
+            with open(hdr_path, "r", encoding="utf-8", errors="replace") as hf:
+                hdr_txt = hf.read()
+        except Exception:
+            pass
+
+        if "\n__HTTP_CODE__:" not in out:
+            err = res.stderr.decode("utf-8", errors="replace").strip()
+            return {"ok": False, "detail": f"Web UI unreachable: {err}"}
+
+        body, code_s = out.rsplit("\n__HTTP_CODE__:", 1)
+        st = int(code_s.strip() or "0")
+        sid_m = re.search(r"Set-Cookie:\s*SESSIONID=([^;\r\n]+)", hdr_txt, re.I)
+        sid = sid_m.group(1).strip() if sid_m else ""
+
+        if st != 200 or "gotomain_set()" not in body or not sid:
+            return {"ok": False, "detail": "Superadmin Web UI login rejected (or another session is active)."}
+
+        PROXY_STATE.update(
+            {
+                "active": True,
+                "host": host,
+                "scheme": scheme,
+                "cookie": f"SESSIONID={sid}; {raw_cookie_base}",
+                "web_user": web_user,
+                "web_pass": web_pass,
+                "sid": sid,
+            }
+        )
+        return {"ok": True, "detail": f"Authenticated to {host} as {web_user}"}
+    finally:
+        try:
+            os.remove(hdr_path)
+        except Exception:
+            pass
+
+
+def proxy_router_request_sync(
+    method: str,
+    full_path: str,
+    req_headers: dict[str, str],
+    body_bytes: bytes,
+) -> tuple[str, list[tuple[str, str]], bytes]:
+    """Forward an HTTP request to the authenticated router Web UI via curl.exe."""
+    if not PROXY_STATE.get("active"):
+        return "503 Service Unavailable", [("Content-Type", "text/plain")], b"Router proxy session not active"
+
+    base = f"{PROXY_STATE['scheme']}://{PROXY_STATE['host']}"
+    target_path = full_path
+    if target_path in ("/router-ui", "/router-ui/"):
+        target_path = "/"
+    elif target_path.startswith("/router-ui/"):
+        target_path = "/" + target_path[len("/router-ui/"):]
+
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+    tmp_hdr = tempfile.NamedTemporaryFile(prefix="t3u_xhdr_", suffix=".txt", delete=False)
+    hdr_path = tmp_hdr.name
+    tmp_hdr.close()
+
+    try:
+        cmd = [
+            curl_bin, "-sS", "-k", "--max-time", "20",
+            "-X", method,
+            "-D", hdr_path,
+            "-H", "User-Agent: Mozilla/5.0",
+            "-H", f"Referer: {base}/",
+            "-H", f"Cookie: {PROXY_STATE['cookie']}",
+        ]
+        ctype = req_headers.get("content-type", "")
+        if ctype:
+            cmd.extend(["-H", f"Content-Type: {ctype}"])
+        if body_bytes:
+            cmd.extend(["--data-binary", "@-"])
+        cmd.extend(["-w", "\n__HTTP_CODE__:%{http_code}", f"{base}{target_path}"])
+
+        res = subprocess.run(cmd, input=body_bytes if body_bytes else None, capture_output=True, timeout=22.0)
+        raw_out = res.stdout
+        marker = b"\n__HTTP_CODE__:"
+        status_code = 502
+        resp_body = raw_out
+        if marker in raw_out:
+            resp_body, code_b = raw_out.rsplit(marker, 1)
+            try:
+                status_code = int(code_b.decode("ascii", errors="ignore").strip())
+            except ValueError:
+                status_code = 502
+
+        resp_headers: list[tuple[str, str]] = []
+        try:
+            with open(hdr_path, "r", encoding="latin-1", errors="replace") as hf:
+                hdr_lines = hf.read().splitlines()
+            for hl in hdr_lines[1:]:
+                if ":" in hl:
+                    hk, hv = hl.split(":", 1)
+                    hkl = hk.strip().lower()
+                    hvv = hv.strip()
+                    if hkl in ("content-type", "content-disposition"):
+                        resp_headers.append((hk.strip(), hvv))
+                    elif hkl == "location":
+                        if hvv == "/" or hvv == f"{base}/":
+                            hvv = "/router-ui/"
+                        elif hvv.startswith(base + "/"):
+                            hvv = "/" + hvv[len(base) + 1:]
+                        resp_headers.append(("Location", hvv))
+        except Exception:
+            pass
+
+        if not any(k.lower() == "content-type" for k, _ in resp_headers):
+            resp_headers.append(("Content-Type", "text/html; charset=utf-8"))
+
+        if "logout.cgi" in target_path.lower():
+            PROXY_STATE["active"] = False
+
+        reason = "OK" if status_code == 200 else ("Found" if status_code in (301, 302, 307) else "Status")
+        return f"{status_code} {reason}", resp_headers, resp_body
+    except Exception as e:
+        return "502 Bad Gateway", [("Content-Type", "text/plain")], f"Proxy error: {e}".encode("utf-8")
+    finally:
+        try:
+            os.remove(hdr_path)
+        except Exception:
+            pass
+
+
 async def send_http_response(
     writer: asyncio.StreamWriter,
     status: str,
@@ -1138,6 +1321,51 @@ async def handle_client(
                 }
             ).encode("utf-8")
             await send_http_response(writer, "200 OK", "application/json", payload, origin)
+            return
+
+        if path == "/api/router-session" and method == "POST":
+            try:
+                req_data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+            except Exception:
+                req_data = {}
+            host = str(req_data.get("host") or detect_default_gateway()).strip()
+            web_user = str(req_data.get("web_user") or "superadmin")
+            web_pass = str(req_data.get("web_pass") or "")
+            model = str(req_data.get("model") or "T626")
+            if not web_pass:
+                await send_http_response(
+                    writer, "400 Bad Request", "application/json",
+                    b'{"ok":false,"detail":"Missing web_pass"}', origin,
+                )
+                return
+            web443 = await check_tcp_open(host, 443, timeout=1.0)
+            scheme = "https" if web443 else "http"
+            res = await asyncio.to_thread(
+                start_router_session_sync, host, scheme, web_user, web_pass, model
+            )
+            host_hdr = headers.get("host", "127.0.0.1:8765")
+            res["url"] = f"http://{host_hdr}/router-ui/"
+            payload = json.dumps(res).encode("utf-8")
+            await send_http_response(writer, "200 OK", "application/json", payload, origin)
+            return
+
+        if path in ("/router-ui", "/router-ui/") or (
+            PROXY_STATE.get("active")
+            and path not in ("/", "/index.html")
+            and not path.startswith(("/api/", "/ws/"))
+        ):
+            status_line, resp_hdrs, resp_body = await asyncio.to_thread(
+                proxy_router_request_sync, method, full_path, headers, body_bytes
+            )
+            hdr_out = (
+                f"HTTP/1.1 {status_line}\r\n"
+                f"Content-Length: {len(resp_body)}\r\n"
+                "Cache-Control: no-store\r\n"
+                + "".join(f"{hk}: {hv}\r\n" for hk, hv in resp_hdrs)
+                + "Connection: close\r\n\r\n"
+            ).encode("latin-1", errors="replace")
+            writer.write(hdr_out + resp_body)
+            await writer.drain()
             return
 
         await send_http_response(writer, "404 Not Found", "application/json", b'{"error":"Not found"}', origin)
