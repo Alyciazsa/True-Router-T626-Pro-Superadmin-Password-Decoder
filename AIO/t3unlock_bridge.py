@@ -1381,11 +1381,39 @@ async def handle_client(
             return
 
         if path in ("/", "/index.html"):
+            if not os.path.isfile(INDEX_PATH):
+                def _fetch_remote_index() -> bytes | None:
+                    try:
+                        req = urllib.request.Request(
+                            "https://t3unlock.alyciax.top/index.html",
+                            headers={"User-Agent": "T3Unlock-Bridge/1.1"},
+                        )
+                        with urllib.request.urlopen(req, timeout=8) as resp:
+                            data = resp.read()
+                        if data and b"<html" in data.lower():
+                            with open(INDEX_PATH, "wb") as f:
+                                f.write(data)
+                            return data
+                    except Exception:
+                        return None
+                    return None
+
+                fetched = await asyncio.to_thread(_fetch_remote_index)
+                if fetched is not None:
+                    await send_http_response(writer, "200 OK", "text/html; charset=utf-8", fetched, origin)
+                    return
+
             if os.path.isfile(INDEX_PATH):
                 with open(INDEX_PATH, "rb") as f:
                     await send_http_response(writer, "200 OK", "text/html; charset=utf-8", f.read(), origin)
             else:
-                await send_http_response(writer, "404 Not Found", "text/plain", b"index.html not found", origin)
+                await send_http_response(
+                    writer,
+                    "404 Not Found",
+                    "text/plain",
+                    b"index.html not found and could not download from https://t3unlock.alyciax.top/",
+                    origin,
+                )
             return
 
         if path == "/api/health":
