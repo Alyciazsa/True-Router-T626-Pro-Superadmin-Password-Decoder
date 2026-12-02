@@ -58,61 +58,115 @@ def cors_headers(origin: str = "*") -> str:
     )
 
 
-def detect_all_gateways() -> list[dict[str, str]]:
-    """Scan all Windows network adapters via ipconfig /all and route print for IPv4 gateways."""
+def _detect_unix_gateways() -> dict[str, dict[str, str]]:
+    """Detect IPv4 gateways on Android Termux / Linux via ip route, getprop, and /proc/net/route."""
     found: dict[str, dict[str, str]] = {}
     try:
         out = subprocess.check_output(
-            ["ipconfig", "/all"],
-            stderr=subprocess.DEVNULL,
-            timeout=3.0,
-            text=True,
-            errors="replace",
-        )
-        cur_adapter = "Adapter"
-        in_gw_block = False
-        for line in out.splitlines():
-            hdr_m = re.match(r"^\S.*adapter\s+(.+):\s*$", line, re.I)
-            if hdr_m:
-                cur_adapter = hdr_m.group(1).strip()
-                in_gw_block = False
-                continue
-            if re.search(r"Default Gateway", line, re.I):
-                in_gw_block = True
-                ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", line)
-                if ip_m and ip_m.group(1) != "0.0.0.0":
-                    ip = ip_m.group(1)
-                    if ip not in found:
-                        found[ip] = {"ip": ip, "adapter": cur_adapter, "label": f"{ip} ({cur_adapter})"}
-                continue
-            if in_gw_block:
-                if line.startswith(("   ", "\t")) and ":" not in line:
-                    ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", line)
-                    if ip_m and ip_m.group(1) != "0.0.0.0":
-                        ip = ip_m.group(1)
-                        if ip not in found:
-                            found[ip] = {"ip": ip, "adapter": cur_adapter, "label": f"{ip} ({cur_adapter})"}
-                else:
-                    in_gw_block = False
-    except Exception:
-        pass
-
-    try:
-        rout = subprocess.check_output(
-            ["route", "print", "0.0.0.0"],
+            ["ip", "route", "show"],
             stderr=subprocess.DEVNULL,
             timeout=2.0,
             text=True,
             errors="replace",
         )
-        for line in rout.splitlines():
-            parts = line.split()
-            if len(parts) >= 5 and parts[0] == "0.0.0.0" and parts[1] == "0.0.0.0":
-                gw = parts[2]
-                if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) and gw != "0.0.0.0" and gw not in found:
-                    found[gw] = {"ip": gw, "adapter": "Route", "label": f"{gw} (Route)"}
+        for line in out.splitlines():
+            m = re.search(r"default\s+via\s+(\d+\.\d+\.\d+\.\d+)(?:\s+dev\s+(\S+))?", line)
+            if m and m.group(1) != "0.0.0.0":
+                gw = m.group(1)
+                iface = m.group(2) or "Route"
+                if gw not in found:
+                    found[gw] = {"ip": gw, "adapter": iface, "label": f"{gw} ({iface})"}
     except Exception:
         pass
+
+    for prop, iface in (("dhcp.wlan0.gateway", "Wi-Fi"), ("dhcp.eth0.gateway", "Ethernet")):
+        try:
+            gw = subprocess.check_output(
+                ["getprop", prop],
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+                text=True,
+                errors="replace",
+            ).strip()
+            if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) and gw != "0.0.0.0" and gw not in found:
+                found[gw] = {"ip": gw, "adapter": iface, "label": f"{gw} ({iface})"}
+        except Exception:
+            pass
+
+    try:
+        with open("/proc/net/route", "r", encoding="utf-8", errors="replace") as f:
+            for line in f.read().splitlines()[1:]:
+                parts = line.split()
+                if len(parts) >= 3 and parts[1] == "00000000" and len(parts[2]) == 8:
+                    raw = bytes.fromhex(parts[2])
+                    gw = ".".join(str(b) for b in reversed(raw))
+                    if gw != "0.0.0.0" and gw not in found:
+                        iface = parts[0]
+                        found[gw] = {"ip": gw, "adapter": iface, "label": f"{gw} ({iface})"}
+    except Exception:
+        pass
+
+    return found
+
+
+def detect_all_gateways() -> list[dict[str, str]]:
+    """Scan network adapters for IPv4 gateways (Windows ipconfig/route or Android/Linux)."""
+    found: dict[str, dict[str, str]] = {}
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(
+                ["ipconfig", "/all"],
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+                text=True,
+                errors="replace",
+            )
+            cur_adapter = "Adapter"
+            in_gw_block = False
+            for line in out.splitlines():
+                hdr_m = re.match(r"^\S.*adapter\s+(.+):\s*$", line, re.I)
+                if hdr_m:
+                    cur_adapter = hdr_m.group(1).strip()
+                    in_gw_block = False
+                    continue
+                if re.search(r"Default Gateway", line, re.I):
+                    in_gw_block = True
+                    ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", line)
+                    if ip_m and ip_m.group(1) != "0.0.0.0":
+                        ip = ip_m.group(1)
+                        if ip not in found:
+                            found[ip] = {"ip": ip, "adapter": cur_adapter, "label": f"{ip} ({cur_adapter})"}
+                    continue
+                if in_gw_block:
+                    if line.startswith(("   ", "\t")) and ":" not in line:
+                        ip_m = re.search(r"(\d+\.\d+\.\d+\.\d+)", line)
+                        if ip_m and ip_m.group(1) != "0.0.0.0":
+                            ip = ip_m.group(1)
+                            if ip not in found:
+                                found[ip] = {"ip": ip, "adapter": cur_adapter, "label": f"{ip} ({cur_adapter})"}
+                    else:
+                        in_gw_block = False
+        except Exception:
+            pass
+
+        try:
+            rout = subprocess.check_output(
+                ["route", "print", "0.0.0.0"],
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                text=True,
+                errors="replace",
+            )
+            for line in rout.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[0] == "0.0.0.0" and parts[1] == "0.0.0.0":
+                    gw = parts[2]
+                    if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) and gw != "0.0.0.0" and gw not in found:
+                        found[gw] = {"ip": gw, "adapter": "Route", "label": f"{gw} (Route)"}
+        except Exception:
+            pass
+    else:
+        found.update(_detect_unix_gateways())
 
     if "192.168.1.1" not in found:
         found["192.168.1.1"] = {"ip": "192.168.1.1", "adapter": "Default", "label": "192.168.1.1 (Default)"}
@@ -120,33 +174,39 @@ def detect_all_gateways() -> list[dict[str, str]]:
 
 
 def detect_default_gateway() -> str:
-    """Detect the primary Windows default gateway IPv4 address."""
-    try:
-        out = subprocess.check_output(
-            ["route", "print", "0.0.0.0"],
-            stderr=subprocess.DEVNULL,
-            timeout=2.0,
-            text=True,
-            errors="replace",
-        )
-        best_metric = None
-        best_gw = None
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) >= 5 and parts[0] == "0.0.0.0" and parts[1] == "0.0.0.0":
-                gw = parts[2]
-                if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) and gw != "0.0.0.0":
-                    try:
-                        metric = int(parts[4])
-                    except ValueError:
-                        metric = 9999
-                    if best_metric is None or metric < best_metric:
-                        best_metric = metric
-                        best_gw = gw
-        if best_gw:
-            return best_gw
-    except Exception:
-        pass
+    """Detect the primary default gateway IPv4 address (Windows or Android/Linux)."""
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(
+                ["route", "print", "0.0.0.0"],
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                text=True,
+                errors="replace",
+            )
+            best_metric = None
+            best_gw = None
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[0] == "0.0.0.0" and parts[1] == "0.0.0.0":
+                    gw = parts[2]
+                    if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) and gw != "0.0.0.0":
+                        try:
+                            metric = int(parts[4])
+                        except ValueError:
+                            metric = 9999
+                        if best_metric is None or metric < best_metric:
+                            best_metric = metric
+                            best_gw = gw
+            if best_gw:
+                return best_gw
+        except Exception:
+            pass
+        return "192.168.1.1"
+
+    unix_gws = _detect_unix_gateways()
+    if unix_gws:
+        return next(iter(unix_gws.keys()))
     return "192.168.1.1"
 
 
