@@ -1,4 +1,4 @@
-# T626 Pro & T625 Pro Superadmin Password Decoder & Unlocker
+# T626 Pro, T625 Pro & AIS T632AM Superadmin Password Decoder & Unlocker
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-brightgreen.svg)](https://www.python.org/)
@@ -9,6 +9,7 @@
 
 Offline decoder, credential extractor, and privilege unlocker for Wi-Fi 6 GPON ONT routers:
 - **T626 Pro & T626 Pro V2** (`romfile.cfg`)
+- **AIS T3 T632AM** (`romfile.cfg`)
 - **T625 Pro** (`bfwcfg.dt`)
 
 Extracts the router's dynamic **`superadmin`** password, standard **`admin`** password, **WAN PPPoE credentials**, and **Wi-Fi keys** without requiring UART serial soldering, root exploits, or sending sensitive backup files to third parties. For the T625 Pro, it also generates an **unlocked restore configuration** to permanently enable `superadmin` and Telnet access.
@@ -25,13 +26,13 @@ Extracts the router's dynamic **`superadmin`** password, standard **`admin`** pa
 
 | Feature / Model | **T626 Pro / V2** | **T625 Pro** |
 | :--- | :--- | :--- |
-| **Target Hardware** | T626 Pro & T626 Pro V2 (Wi-Fi 6 AX3000 GPON ONT) | T625 Pro (Wi-Fi 6 AX3000 GPON ONT) |
+| **Target Hardware** | T626 Pro / V2 & AIS T632AM (Wi-Fi 6 AX3000 GPON/EPON ONT) | T625 Pro (Wi-Fi 6 AX3000 GPON ONT) |
 | **Firmware Base** | ARM Linux (`/lib/libcfg_clisvc.so`) | OpenWrt Embedded Linux (`/ptrom/bin/cfgutil`) |
 | **Configuration Backup File** | `romfile.cfg` | `bfwcfg.dt` |
 | **Encryption Algorithm** | 6-Byte Stride Inversion & Modulo XOR + Scrambled Base64 | Stream XOR `0x68` + 40-Byte Header (Magic `37249126` + MD5) |
 | **Decrypted Format** | XML (`<ROMFILE> ... </ROMFILE>`) | `.tar.gz` archive containing 5 UCI config files |
 | **Extracted Credentials** | `superadmin`, `admin`, WAN PPPoE (`@fiberhome`), Device S/N | `superadmin`, `admin`, WAN PPPoE, Wi-Fi SSIDs & PSKs, S/N |
-| **Permanent Privilege Unlock** | Read-only credential extraction | ✅ Generates `unlocked_bfwcfg.dt` (Enables Telnet & Superadmin) |
+| **Permanent Privilege Unlock** | ✅ Generates `unlocked_romfile.cfg` (Enables `TelnetEntry`, `SSHEntry`, & `SuperAdminEnable="1"` for AIS T632AM) | ✅ Generates `unlocked_bfwcfg.dt` (Enables Telnet & Superadmin) |
 | **Web Browser Support** | Supported on [t3unlock.alyciax.top](https://t3unlock.alyciax.top) | Supported on [t3unlock.alyciax.top](https://t3unlock.alyciax.top) |
 
 ---
