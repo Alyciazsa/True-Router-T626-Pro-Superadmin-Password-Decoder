@@ -29,7 +29,7 @@ Extracts the router's dynamic **`superadmin`** password, standard **`admin`** pa
 | **Target Hardware** | T626 Pro / V2 & AIS T632AM (Wi-Fi 6 AX3000 GPON/EPON ONT) | T625 Pro (Wi-Fi 6 AX3000 GPON ONT) |
 | **Firmware Base** | ARM Linux (`/lib/libcfg_clisvc.so`) | OpenWrt Embedded Linux (`/ptrom/bin/cfgutil`) |
 | **Configuration Backup File** | `romfile.cfg` | `bfwcfg.dt` |
-| **Encryption Algorithm** | 6-Byte Stride Inversion & Modulo XOR + Scrambled Base64 | Stream XOR `0x68` + 40-Byte Header (Magic `37249126` + MD5) |
+| **Encryption Algorithm** | **v1 / AIS T632AM:** 6-Byte Stride Inversion & Modulo XOR + Scrambled Base64<br>**V2 (FW `V1.0.12`+):** `AES:` Header + 16B IV + `AES-256-CBC` (`MD5(mac+sn) \|\| MD5(sn+mac)`) | Stream XOR `0x68` + 40-Byte Header (Magic `37249126` + MD5) |
 | **Decrypted Format** | XML (`<ROMFILE> ... </ROMFILE>`) | `.tar.gz` archive containing 5 UCI config files |
 | **Extracted Credentials** | `superadmin`, `admin`, WAN PPPoE (`@fiberhome`), Device S/N | `superadmin`, `admin`, WAN PPPoE, Wi-Fi SSIDs & PSKs, S/N |
 | **Permanent Privilege Unlock** | ✅ Generates `unlocked_romfile.cfg` (Enables `TelnetEntry`, `SSHEntry`, & `SuperAdminEnable="1"` for AIS T632AM) | ✅ Generates `unlocked_bfwcfg.dt` (Enables Telnet & Superadmin) |
@@ -66,6 +66,7 @@ When you download your backup file via the web interface (`Admin -> Backup/Resto
 │   ├── Superadmin.bat          # 1-Click Drag & Drop credential extractor
 │   ├── decode_t626pro.ps1      # Native PowerShell credential extractor
 │   ├── decode_t626pro.py       # Cross-platform Python 3 credential extractor
+│   ├── decode_t626prov2.py     # T626 Pro V2 (FW V1.0.12 AES:) decoder & encoder
 │   └── encode_t626pro.ps1      # Native PowerShell XML-to-romfile.cfg encoder (credit: ohmza)
 ├── Router FW.png               # Hardware info reference image
 ├── routerpageexample.png       # Web GUI backup tab reference image
@@ -302,6 +303,41 @@ Web login credentials reside inside the `<Account>` XML node:
 ---
 
 <details>
+<summary><b>▶ Click to expand: T626 Pro V2 (FW V1.0.12+) AES-256-CBC Analysis (romfile.cfg)</b></summary>
+
+<br>
+
+Disassembly of `/lib/libcfg_clisvc.so` (`romfile_crypto.c`, offsets `0x36a68` – `0x37040`, extracted from a live **T626 Pro V2 `V1.0.12`** unit by **[ohmza](https://github.com/ohmza)**) reveals that newer V2 firmware replaces the v1 byte-stride obfuscation with **AES-256-CBC** (`psAesInit` / `psAesEncrypt`) using a device-bound key:
+
+```text
+[4B Magic "AES:"] + [16B Random IV (/dev/urandom)] + [AES-256-CBC PKCS#7(XML)]
+```
+
+<details>
+<summary><b>1. Device-Bound 256-Bit Key Derivation (derive_aes_key @ 0x36a68)</b></summary>
+
+`derive_aes_key` reads the unit's Ethernet MAC (`root.info.ether` via `remove_colon`) and GPON/Device Serial Number (with hardcoded fallback `T3THAB112233` if empty), then concatenates two MD5 digests into a 32-byte (256-bit) AES key:
+
+```python
+# mac: Ethernet MAC with colons stripped (e.g. "AABBCCDDEEFF")
+# sn : GPON / Device Serial Number (e.g. "T3TH00112233", fallback "T3THAB112233")
+key = hashlib.md5((mac + sn).encode()).digest() + hashlib.md5((sn + mac).encode()).digest()
+```
+</details>
+
+<details>
+<summary><b>2. Encryption & Backward-Compatible Decryption (romfile_aes_encrypt @ 0x36c30 / romfile_decrypt_compat @ 0x36dd8)</b></summary>
+
+1. **IV Generation (`romfile_aes_encrypt`):** Reads 16 random bytes from `/dev/urandom` (falling back to `0x5A`-filled 16 bytes if `/dev/urandom` is unavailable) and writes the 20-byte file header `"AES:" + iv`.
+2. **Encryption:** Pads `<ROMFILE> ... </ROMFILE>` XML with PKCS#7 and encrypts using `AES-256-CBC` (`psAesInit(..., key, 32)` + `psAesEncrypt`).
+3. **Backward Compatibility (`romfile_decrypt_compat`):** Checks whether the file begins with `"AES:"`. If present, it decrypts using `derive_aes_key`; otherwise it falls back to the legacy v1 obfuscation decoder.
+</details>
+
+</details>
+
+---
+
+<details>
 <summary><b>▶ Click to expand: T625 Pro Cryptographic Analysis & Deobfuscation Logic (bfwcfg.dt)</b></summary>
 
 <br>
@@ -361,7 +397,7 @@ unlocked_data = header + encrypted_payload
 4. **[Google Antigravity](https://antigravity.google)**
    - Built with AI-assisted development using Google Antigravity (human-directed architecture, testing, and verification).
 5. **[ohmza](https://github.com/ohmza)**
-   - Contributed the T626 Pro XML-to-`romfile.cfg` PowerShell encoder (`encode_t626pro.ps1`).
+   - Contributed the T626 Pro XML-to-`romfile.cfg` PowerShell encoder (`encode_t626pro.ps1`) and extracted `/lib/libcfg_clisvc.so` from a live **T626 Pro V2 (`V1.0.12`)** unit, enabling full `AES:` key derivation (`MD5(mac + sn) || MD5(sn + mac)`) and decryption/re-encryption support.
 
 ---
 
